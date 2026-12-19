@@ -115,6 +115,7 @@ $script:state = @{
     ProcessLimit   = [Math]::Max(5, $ProcessLimit)
     OwnerLookup    = $true
     OwnerCache     = @{}
+    OwnerCacheTime = [datetime]::MinValue
     NetworkPrevious = $null
 }
 
@@ -259,7 +260,7 @@ function Get-OwnerName {
             return $owner.User
         }
     } catch {
-        $script:state.OwnerLookup = $false
+        $script:state.OwnerCache[$Process.Id] = '?'
     }
 
     $script:state.OwnerCache[$Process.Id] = '?'
@@ -401,13 +402,27 @@ function Get-ProcessSnapshot {
     param(
         [hashtable]$Previous,
         [datetime]$PreviousTime,
-        [int]$ProcessorCount
+        [int]$ProcessorCount,
+        [double]$TotalMemory
     )
 
     $now = Get-Date
     $elapsed = [Math]::Max(0.001, ($now - $PreviousTime).TotalSeconds)
     $processes = Get-Process -ErrorAction SilentlyContinue
-    $totalMemory = Get-ComputerMemoryBytes
+    $totalMemory = $TotalMemory
+    if (($now - $script:state.OwnerCacheTime).TotalSeconds -ge 60) {
+        $script:state.OwnerCache.Clear()
+        $script:state.OwnerCacheTime = $now
+    }
+    $activeIds = @{}
+    foreach ($process in $processes) {
+        $activeIds[$process.Id] = $true
+    }
+    foreach ($cachedId in @($script:state.OwnerCache.Keys)) {
+        if (-not $activeIds.ContainsKey($cachedId)) {
+            $script:state.OwnerCache.Remove($cachedId)
+        }
+    }
     $nextPrevious = @{}
     $rows = @()
 
@@ -431,6 +446,7 @@ function Get-ProcessSnapshot {
 
         $nextPrevious[$process.Id] = $cpuSeconds
 
+        try {
         $memory = [double]$process.WorkingSet64
         $memoryPercent = if ($totalMemory -gt 0) { ($memory / $totalMemory) * 100 } else { 0 }
 
@@ -444,6 +460,9 @@ function Get-ProcessSnapshot {
             CPU     = [Math]::Round([Math]::Max(0, $cpuPercent), 1)
             MEM     = [Math]::Round($memoryPercent, 1)
             Command = $process.ProcessName
+        }
+        } catch {
+            continue
         }
     }
 
@@ -615,7 +634,7 @@ function Show-Top {
     Set-CursorVisibility $false
     try {
         $warmSystem = Get-SystemSnapshot
-        $warmProcesses = Get-ProcessSnapshot $script:state.Previous $script:state.PreviousTime $warmSystem.ProcessorCount
+        $warmProcesses = Get-ProcessSnapshot $script:state.Previous $script:state.PreviousTime $warmSystem.ProcessorCount $warmSystem.TotalMemory
         $script:state.Previous = $warmProcesses.Previous
         $script:state.PreviousTime = $warmProcesses.PreviousTime
         $warmNetwork = Get-NetworkSnapshot $script:state.NetworkPrevious
@@ -624,7 +643,7 @@ function Show-Top {
 
         while ($true) {
             $system = Get-SystemSnapshot
-            $processSnapshot = Get-ProcessSnapshot $script:state.Previous $script:state.PreviousTime $system.ProcessorCount
+            $processSnapshot = Get-ProcessSnapshot $script:state.Previous $script:state.PreviousTime $system.ProcessorCount $system.TotalMemory
             $script:state.Previous = $processSnapshot.Previous
             $script:state.PreviousTime = $processSnapshot.PreviousTime
             $network = Get-NetworkSnapshot $script:state.NetworkPrevious
