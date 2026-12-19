@@ -3,7 +3,8 @@ param(
     [int]$ProcessLimit = 30,
     [ValidateSet('cpu', 'mem', 'pid', 'name')]
     [string]$SortBy = 'cpu',
-    [switch]$Once
+    [switch]$Once,
+    [switch]$Install
 )
 
 function Install-WinTopCommand {
@@ -58,9 +59,9 @@ function Install-WinTopCommand {
 @echo off
 where pwsh.exe >nul 2>nul
 if %ERRORLEVEL% EQU 0 (
-    pwsh.exe -NoProfile -ExecutionPolicy Bypass -File "%~dp0top.ps1" %*
+    pwsh.exe -NoProfile -File "%~dp0top.ps1" %*
 ) else (
-    powershell.exe -NoProfile -ExecutionPolicy Bypass -File "%~dp0top.ps1" %*
+    powershell.exe -NoProfile -File "%~dp0top.ps1" %*
 )
 '@
         Set-Content -LiteralPath $shimPath -Value $shimContent -Encoding ASCII
@@ -100,7 +101,10 @@ if %ERRORLEVEL% EQU 0 (
     }
 }
 
-Install-WinTopCommand
+if ($Install) {
+    Install-WinTopCommand
+    return
+}
 
 $script:state = @{
     SortBy         = $SortBy
