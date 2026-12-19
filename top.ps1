@@ -1,5 +1,7 @@
 param(
+    [ValidateRange(0.2, 3600)]
     [double]$RefreshRate = 2,
+    [ValidateRange(5, 10000)]
     [int]$ProcessLimit = 30,
     [ValidateSet('cpu', 'mem', 'pid', 'name')]
     [string]$SortBy = 'cpu',
@@ -249,21 +251,26 @@ function Get-OwnerName {
     if (-not $script:state.OwnerLookup) {
         return '?'
     }
-    if ($script:state.OwnerCache.ContainsKey($Process.Id)) {
-        return $script:state.OwnerCache[$Process.Id]
+    try {
+        $ownerKey = "$($Process.Id):$($Process.StartTime.Ticks)"
+    } catch {
+        return '?'
+    }
+    if ($script:state.OwnerCache.ContainsKey($ownerKey)) {
+        return $script:state.OwnerCache[$ownerKey]
     }
 
     try {
-        $owner = (Get-CimInstance Win32_Process -Filter "ProcessId=$($Process.Id)" -ErrorAction Stop).GetOwner()
+        $owner = Get-CimInstance Win32_Process -Filter "ProcessId=$($Process.Id)" -ErrorAction Stop | Invoke-CimMethod -MethodName GetOwner -ErrorAction Stop
         if ($owner.User) {
-            $script:state.OwnerCache[$Process.Id] = $owner.User
+            $script:state.OwnerCache[$ownerKey] = $owner.User
             return $owner.User
         }
     } catch {
-        $script:state.OwnerCache[$Process.Id] = '?'
+        $script:state.OwnerCache[$ownerKey] = '?'
     }
 
-    $script:state.OwnerCache[$Process.Id] = '?'
+    $script:state.OwnerCache[$ownerKey] = '?'
     return '?'
 }
 
@@ -419,7 +426,7 @@ function Get-ProcessSnapshot {
         $activeIds[$process.Id] = $true
     }
     foreach ($cachedId in @($script:state.OwnerCache.Keys)) {
-        if (-not $activeIds.ContainsKey($cachedId)) {
+        if (-not $activeIds.ContainsKey([int]($cachedId.Split(':')[0]))) {
             $script:state.OwnerCache.Remove($cachedId)
         }
     }
@@ -437,14 +444,15 @@ function Get-ProcessSnapshot {
         }
 
         $cpuPercent = 0
-        if ($Previous.ContainsKey($process.Id)) {
-            $delta = $cpuSeconds - [double]$Previous[$process.Id]
+        try { $processKey = "$($process.Id):$($process.StartTime.Ticks)" } catch { $processKey = $null }
+        if ($processKey -and $Previous.ContainsKey($processKey)) {
+            $delta = $cpuSeconds - [double]$Previous[$processKey]
             if ($delta -ge 0) {
                 $cpuPercent = ($delta / $elapsed / [Math]::Max(1, $ProcessorCount)) * 100
             }
         }
 
-        $nextPrevious[$process.Id] = $cpuSeconds
+        if ($processKey) { $nextPrevious[$processKey] = $cpuSeconds }
 
         try {
         $memory = [double]$process.WorkingSet64
@@ -457,7 +465,7 @@ function Get-ProcessSnapshot {
             THR     = $process.Threads.Count
             VIRT    = $process.VirtualMemorySize64
             RES     = $process.WorkingSet64
-            CPU     = [Math]::Round([Math]::Max(0, $cpuPercent), 1)
+            CPU     = [Math]::Round([Math]::Min(100, [Math]::Max(0, $cpuPercent)), 1)
             MEM     = [Math]::Round($memoryPercent, 1)
             Command = $process.ProcessName
         }
@@ -562,7 +570,8 @@ function Draw-Processes {
     param([object[]]$Rows)
 
     $height = Get-ConsoleHeight
-    $maxRows = [Math]::Max(0, [Math]::Min($script:state.ProcessLimit, $height - 10))
+    $headerRows = 7 + [Math]::Ceiling($script:state.CpuCount / 2)
+    $maxRows = [int][Math]::Max(0, [Math]::Min($script:state.ProcessLimit, $height - $headerRows - 2))
     $nameWidth = [Math]::Max(18, (Get-ConsoleWidth) - 73)
 
     Write-Host ("{0,6} {1,-12} {2,3} {3,4} {4,8} {5,8} {6,6} {7,6} {8}" -f 'PID', 'USER', 'PRI', 'THR', 'VIRT', 'RES', 'CPU%', 'MEM%', 'COMMAND') -ForegroundColor Black -BackgroundColor Green
@@ -651,10 +660,11 @@ function Show-Top {
             $visibleProcesses = Select-VisibleProcesses $processSnapshot.Rows
 
             Clear-Screen
+            $script:state.CpuCount = @($system.CpuRows).Count
             Draw-Header $system $processSnapshot $network
             Draw-Processes $visibleProcesses
 
-            if ($Once) {
+            if ($Once -or [Console]::IsInputRedirected -or [Console]::IsOutputRedirected) {
                 return
             }
 
