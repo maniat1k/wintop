@@ -1,0 +1,32 @@
+name: Windows smoke tests
+on:
+  push:
+    branches: [main, 'develop/**']
+  pull_request:
+permissions:
+  contents: read
+jobs:
+  smoke:
+    runs-on: windows-latest
+    strategy:
+      matrix:
+        shell: [powershell, pwsh]
+    steps:
+      - uses: actions/checkout@v4
+      - name: Parse and run
+        shell: ${{ matrix.shell }}
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $tokens = $null
+          $errors = $null
+          [System.Management.Automation.Language.Parser]::ParseFile((Resolve-Path ./top.ps1).Path, [ref]$tokens, [ref]$errors) | Out-Null
+          if ($errors.Count) { throw ($errors | Out-String) }
+          $before = [Environment]::GetEnvironmentVariable('Path', 'User')
+          $installRoot = Join-Path $env:LOCALAPPDATA 'Programs\WinTop'
+          $existed = Test-Path -LiteralPath $installRoot
+          & ./top.ps1 -Once -RefreshRate 0.2 -ProcessLimit 5
+          if ([Environment]::GetEnvironmentVariable('Path', 'User') -cne $before) { throw 'Unexpected PATH modification' }
+          if ((Test-Path -LiteralPath $installRoot) -ne $existed) { throw 'Unexpected installation' }
+          $rejected = $false
+          try { & ./top.ps1 -Once -RefreshRate 0 } catch { $rejected = $true }
+          if (-not $rejected) { throw 'Invalid refresh rate accepted' }
