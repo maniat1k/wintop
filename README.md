@@ -19,13 +19,19 @@ WinTop es un monitor de procesos para Windows escrito en PowerShell, inspirado e
 .\top.ps1
 ```
 
-La primera vez que ejecutes `top.ps1`, WinTop se autoinstala como comando `top` en:
+La ejecución normal no instala archivos ni modifica el PATH. Para instalar explícitamente el comando `top`:
+
+```powershell
+.\top.ps1 -Install
+```
+
+La instalación utiliza:
 
 ```text
 %LOCALAPPDATA%\Programs\WinTop
 ```
 
-Tambien agrega esa carpeta al `PATH` de usuario y muestra un aviso. Desde ese momento podes usar:
+La instalación también agrega esa carpeta al `PATH` de usuario y muestra un aviso. Desde ese momento podes usar:
 
 ```powershell
 top
@@ -47,6 +53,8 @@ Parametros:
 - `-SortBy`: orden inicial. Valores: `cpu`, `mem`, `pid`, `name`.
 - `-Once`: renderiza una sola muestra y termina. Es util para pruebas.
 
+Para actualizar, ejecutá `-Install` desde una copia nueva del script. Para desinstalar, quitá únicamente la entrada de WinTop del PATH de usuario y eliminá su carpeta de instalación. El lanzador respeta la política de ejecución de PowerShell.
+
 ## Teclas
 
 - `q`: salir.
@@ -66,6 +74,10 @@ Parametros:
 
 Algunos datos, como usuario del proceso o barras por nucleo, dependen de permisos y contadores del sistema. Si Windows los bloquea, WinTop sigue funcionando con la informacion disponible.
 
+## Estado de desarrollo v0.1.0
+
+Candidato sin validar en Windows. La red muestra el adaptador elegible de mayor velocidad, no necesariamente la ruta principal. CPU por proceso se normaliza por cantidad de procesadores lógicos; procesos sin acceso a su hora de inicio pueden mostrar cero. La caché de propietarios caduca cada 60 segundos.
+
 ## Deuda técnica y plan de estabilización
 
 WinTop entra en una etapa de estabilización. Los puntos siguientes son **trabajos pendientes**, no defectos confirmados ni funcionalidades ya implementadas. Antes de publicar una versión estable, se verificará su comportamiento real en Windows 11 y, cuando sea posible, en PowerShell 5.1 y 7+.
@@ -80,12 +92,9 @@ WinTop entra en una etapa de estabilización. Los puntos siguientes son **trabaj
 | Media | Robustez | Comprobar degradación ante permisos limitados, contadores CPU o CIM no disponibles y terminales pequeñas; evitar interrupciones y mensajes confusos. |
 | Baja | Publicación | Incorporar una licencia explícita, actualizar las limitaciones conocidas y crear una primera release etiquetada únicamente tras validar los puntos críticos. |
 
-### Plan de trabajo
+### Criterios de publicación
 
-1. **03/11/2026 — Baseline:** ejecutar y documentar pruebas en Windows 11.
-2. **05/11/2026 — Instalación y lanzador:** desacoplar la instalación y revisar la política de ejecución.
-3. **10/11/2026 — Pruebas y errores:** agregar regresiones y validar casos de degradación.
-4. **12/11/2026 — Rendimiento y red:** medir CIM y revisar selección de interfaz.
-5. **17/11/2026 — Cierre técnico:** licencia, documentación, validación final y evaluación de release.
-
-Las fechas son bloques de trabajo previstos, no compromisos de entrega. El alcance excluye una reescritura y nuevas funcionalidades mayores. Después de la estabilización, el proyecto quedará en mantenimiento correctivo.
+- Ejecutar pruebas automáticas en Windows PowerShell 5.1 y PowerShell 7.
+- Validar manualmente instalación, actualización, desinstalación, teclas y métricas en Windows 11.
+- Medir CPU y memoria del monitor y comprobar adaptadores de red.
+- Definir licencia antes de publicar una release.

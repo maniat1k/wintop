@@ -1,9 +1,12 @@
 param(
+    [ValidateRange(0.2, 3600)]
     [double]$RefreshRate = 2,
+    [ValidateRange(5, 10000)]
     [int]$ProcessLimit = 30,
     [ValidateSet('cpu', 'mem', 'pid', 'name')]
     [string]$SortBy = 'cpu',
-    [switch]$Once
+    [switch]$Once,
+    [switch]$Install
 )
 
 function Install-WinTopCommand {
@@ -58,9 +61,9 @@ function Install-WinTopCommand {
 @echo off
 where pwsh.exe >nul 2>nul
 if %ERRORLEVEL% EQU 0 (
-    pwsh.exe -NoProfile -ExecutionPolicy Bypass -File "%~dp0top.ps1" %*
+    pwsh.exe -NoProfile -File "%~dp0top.ps1" %*
 ) else (
-    powershell.exe -NoProfile -ExecutionPolicy Bypass -File "%~dp0top.ps1" %*
+    powershell.exe -NoProfile -File "%~dp0top.ps1" %*
 )
 '@
         Set-Content -LiteralPath $shimPath -Value $shimContent -Encoding ASCII
@@ -100,7 +103,10 @@ if %ERRORLEVEL% EQU 0 (
     }
 }
 
-Install-WinTopCommand
+if ($Install) {
+    Install-WinTopCommand
+    return
+}
 
 $script:state = @{
     SortBy         = $SortBy
@@ -111,6 +117,7 @@ $script:state = @{
     ProcessLimit   = [Math]::Max(5, $ProcessLimit)
     OwnerLookup    = $true
     OwnerCache     = @{}
+    OwnerCacheTime = [datetime]::MinValue
     NetworkPrevious = $null
 }
 
@@ -244,21 +251,26 @@ function Get-OwnerName {
     if (-not $script:state.OwnerLookup) {
         return '?'
     }
-    if ($script:state.OwnerCache.ContainsKey($Process.Id)) {
-        return $script:state.OwnerCache[$Process.Id]
+    try {
+        $ownerKey = "$($Process.Id):$($Process.StartTime.Ticks)"
+    } catch {
+        return '?'
+    }
+    if ($script:state.OwnerCache.ContainsKey($ownerKey)) {
+        return $script:state.OwnerCache[$ownerKey]
     }
 
     try {
-        $owner = (Get-CimInstance Win32_Process -Filter "ProcessId=$($Process.Id)" -ErrorAction Stop).GetOwner()
+        $owner = Get-CimInstance Win32_Process -Filter "ProcessId=$($Process.Id)" -ErrorAction Stop | Invoke-CimMethod -MethodName GetOwner -ErrorAction Stop
         if ($owner.User) {
-            $script:state.OwnerCache[$Process.Id] = $owner.User
+            $script:state.OwnerCache[$ownerKey] = $owner.User
             return $owner.User
         }
     } catch {
-        $script:state.OwnerLookup = $false
+        $script:state.OwnerCache[$ownerKey] = '?'
     }
 
-    $script:state.OwnerCache[$Process.Id] = '?'
+    $script:state.OwnerCache[$ownerKey] = '?'
     return '?'
 }
 
@@ -397,13 +409,27 @@ function Get-ProcessSnapshot {
     param(
         [hashtable]$Previous,
         [datetime]$PreviousTime,
-        [int]$ProcessorCount
+        [int]$ProcessorCount,
+        [double]$TotalMemory
     )
 
     $now = Get-Date
     $elapsed = [Math]::Max(0.001, ($now - $PreviousTime).TotalSeconds)
     $processes = Get-Process -ErrorAction SilentlyContinue
-    $totalMemory = Get-ComputerMemoryBytes
+    $totalMemory = $TotalMemory
+    if (($now - $script:state.OwnerCacheTime).TotalSeconds -ge 60) {
+        $script:state.OwnerCache.Clear()
+        $script:state.OwnerCacheTime = $now
+    }
+    $activeIds = @{}
+    foreach ($process in $processes) {
+        $activeIds[$process.Id] = $true
+    }
+    foreach ($cachedId in @($script:state.OwnerCache.Keys)) {
+        if (-not $activeIds.ContainsKey([int]($cachedId.Split(':')[0]))) {
+            $script:state.OwnerCache.Remove($cachedId)
+        }
+    }
     $nextPrevious = @{}
     $rows = @()
 
@@ -418,15 +444,17 @@ function Get-ProcessSnapshot {
         }
 
         $cpuPercent = 0
-        if ($Previous.ContainsKey($process.Id)) {
-            $delta = $cpuSeconds - [double]$Previous[$process.Id]
+        try { $processKey = "$($process.Id):$($process.StartTime.Ticks)" } catch { $processKey = $null }
+        if ($processKey -and $Previous.ContainsKey($processKey)) {
+            $delta = $cpuSeconds - [double]$Previous[$processKey]
             if ($delta -ge 0) {
                 $cpuPercent = ($delta / $elapsed / [Math]::Max(1, $ProcessorCount)) * 100
             }
         }
 
-        $nextPrevious[$process.Id] = $cpuSeconds
+        if ($processKey) { $nextPrevious[$processKey] = $cpuSeconds }
 
+        try {
         $memory = [double]$process.WorkingSet64
         $memoryPercent = if ($totalMemory -gt 0) { ($memory / $totalMemory) * 100 } else { 0 }
 
@@ -437,9 +465,12 @@ function Get-ProcessSnapshot {
             THR     = $process.Threads.Count
             VIRT    = $process.VirtualMemorySize64
             RES     = $process.WorkingSet64
-            CPU     = [Math]::Round([Math]::Max(0, $cpuPercent), 1)
+            CPU     = [Math]::Round([Math]::Min(100, [Math]::Max(0, $cpuPercent)), 1)
             MEM     = [Math]::Round($memoryPercent, 1)
             Command = $process.ProcessName
+        }
+        } catch {
+            continue
         }
     }
 
@@ -539,7 +570,8 @@ function Draw-Processes {
     param([object[]]$Rows)
 
     $height = Get-ConsoleHeight
-    $maxRows = [Math]::Max(0, [Math]::Min($script:state.ProcessLimit, $height - 10))
+    $headerRows = 7 + [Math]::Ceiling($script:state.CpuCount / 2)
+    $maxRows = [int][Math]::Max(0, [Math]::Min($script:state.ProcessLimit, $height - $headerRows - 2))
     $nameWidth = [Math]::Max(18, (Get-ConsoleWidth) - 73)
 
     Write-Host ("{0,6} {1,-12} {2,3} {3,4} {4,8} {5,8} {6,6} {7,6} {8}" -f 'PID', 'USER', 'PRI', 'THR', 'VIRT', 'RES', 'CPU%', 'MEM%', 'COMMAND') -ForegroundColor Black -BackgroundColor Green
@@ -611,7 +643,7 @@ function Show-Top {
     Set-CursorVisibility $false
     try {
         $warmSystem = Get-SystemSnapshot
-        $warmProcesses = Get-ProcessSnapshot $script:state.Previous $script:state.PreviousTime $warmSystem.ProcessorCount
+        $warmProcesses = Get-ProcessSnapshot $script:state.Previous $script:state.PreviousTime $warmSystem.ProcessorCount $warmSystem.TotalMemory
         $script:state.Previous = $warmProcesses.Previous
         $script:state.PreviousTime = $warmProcesses.PreviousTime
         $warmNetwork = Get-NetworkSnapshot $script:state.NetworkPrevious
@@ -620,7 +652,7 @@ function Show-Top {
 
         while ($true) {
             $system = Get-SystemSnapshot
-            $processSnapshot = Get-ProcessSnapshot $script:state.Previous $script:state.PreviousTime $system.ProcessorCount
+            $processSnapshot = Get-ProcessSnapshot $script:state.Previous $script:state.PreviousTime $system.ProcessorCount $system.TotalMemory
             $script:state.Previous = $processSnapshot.Previous
             $script:state.PreviousTime = $processSnapshot.PreviousTime
             $network = Get-NetworkSnapshot $script:state.NetworkPrevious
@@ -628,10 +660,11 @@ function Show-Top {
             $visibleProcesses = Select-VisibleProcesses $processSnapshot.Rows
 
             Clear-Screen
+            $script:state.CpuCount = @($system.CpuRows).Count
             Draw-Header $system $processSnapshot $network
             Draw-Processes $visibleProcesses
 
-            if ($Once) {
+            if ($Once -or [Console]::IsInputRedirected -or [Console]::IsOutputRedirected) {
                 return
             }
 
